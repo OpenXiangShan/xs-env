@@ -1,0 +1,222 @@
+# Dependabot updates Nix inputs, but the Docker install scripts pin versions
+# separately. Keep both in sync and submit all needed changes as one review.
+name: Sync versions
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'install-scripts/gsim.sh'
+      - 'install-scripts/verilator.sh'
+      - 'flake.lock'
+      - 'flake.nix'
+
+concurrency:
+  group: sync-versions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  sync-versions:
+    name: Sync versions
+    runs-on: ubuntu-latest
+    env:
+      SYNC_REVIEW_MARKER: '<!-- sync-versions-change-request -->'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Detect version drift
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          suggestions_file="${RUNNER_TEMP}/suggestions.json"
+          all_patch_file="${RUNNER_TEMP}/all.patch"
+          echo '[]' > "${suggestions_file}"
+          : > "${all_patch_file}"
+
+          sync_version() {
+            local path=$1
+            local variable=$2
+            local version=$3
+            local assignment_count line next_file
+
+            assignment_count=$(grep -c "^${variable}=" "${path}" || true)
+            if [[ "${assignment_count}" -ne 1 ]]; then
+              echo "::error::Expected exactly one ${variable} assignment in ${path}."
+              exit 1
+            fi
+
+            sed -i "s/^${variable}=.*/${variable}=\"${version}\"/" "${path}"
+            if git diff --quiet -- "${path}"; then
+              return 0
+            fi
+
+            line=$(grep -n "^${variable}=" "${path}" | cut -d: -f1)
+            git --no-pager diff --no-color --unified=0 -- "${path}" >> "${all_patch_file}"
+
+            next_file="${suggestions_file}.tmp"
+            jq --arg path "${path}" \
+              --arg variable "${variable}" \
+              --arg version "${version}" \
+              --argjson line "${line}" \
+              ". + [{
+                path: \$path,
+                variable: \$variable,
+                version: \$version,
+                line: \$line
+              }]" "${suggestions_file}" > "${next_file}"
+            mv "${next_file}" "${suggestions_file}"
+          }
+
+          # gsim is pinned by the flake input revision.
+          GSIM_HASH=$(jq -r '.nodes.gsim.locked.rev' flake.lock)
+          GSIM_TIMESTAMP=$(jq -r '.nodes.gsim.locked.lastModified' flake.lock)
+          if [[ ! "${GSIM_HASH}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid gsim revision in flake.lock: ${GSIM_HASH}"
+            exit 1
+          fi
+          if [[ ! "${GSIM_TIMESTAMP}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid gsim timestamp in flake.lock: ${GSIM_TIMESTAMP}"
+            exit 1
+          fi
+          GSIM_DATE=$(date -d "@${GSIM_TIMESTAMP}" +%Y-%m-%d)
+          GSIM_VERSION="master-${GSIM_DATE}-${GSIM_HASH:0:7}"
+
+          if ! gh api "repos/OpenXiangShan/gsim/releases/tags/${GSIM_VERSION}" >/dev/null; then
+            echo "::error::Tag ${GSIM_VERSION} does not exist in OpenXiangShan/gsim."
+            exit 1
+          fi
+          sync_version "install-scripts/gsim.sh" GSIM_VERSION "${GSIM_VERSION}"
+
+          # verilator is pinned by the version override in flake.nix.
+          VERILATOR_VERSION=$(
+            sed -n '/^[[:space:]]*((verilator\.override/,/version = / {
+              s/.*version = "\([^"]*\)".*/\1/p
+            }' flake.nix | head -n1
+          )
+          IFS=. read -r VERILATOR_MAJOR VERILATOR_MINOR VERILATOR_EXTRA \
+            <<< "${VERILATOR_VERSION}"
+          if [[ -n "${VERILATOR_EXTRA:-}" \
+            || ! "${VERILATOR_MAJOR}" =~ ^[0-9]+$ \
+            || ! "${VERILATOR_MINOR}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid verilator version in flake.nix: ${VERILATOR_VERSION}"
+            exit 1
+          fi
+          if ! gh api "repos/verilator/verilator/git/ref/tags/v${VERILATOR_VERSION}" >/dev/null; then
+            echo "::error::Tag v${VERILATOR_VERSION} does not exist in verilator/verilator."
+            exit 1
+          fi
+          sync_version "install-scripts/verilator.sh" VERILATOR_VERSION "v${VERILATOR_VERSION}"
+
+          if [[ "$(jq length "${suggestions_file}")" -eq 0 ]]; then
+            echo "All pinned versions match their Nix inputs."
+            echo "change=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "change=true" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Dismiss previous change request
+        if: steps.sync.outputs.change == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          review_ids=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
+            --jq '.[]
+              | select(
+                  .state == "CHANGES_REQUESTED"
+                  and .user.login == "github-actions[bot]"
+                  and ((.body // "") | contains(env.SYNC_REVIEW_MARKER))
+                )
+              | .id')
+
+          if [[ -z "${review_ids}" ]]; then
+            echo "No previous version change request to dismiss."
+            exit 0
+          fi
+
+          while IFS= read -r review_id; do
+            gh api --method PUT \
+              "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews/${review_id}/dismissals" \
+              -f message="All pinned versions now match their Nix inputs." >/dev/null
+            echo "Dismissed version change request review ${review_id}."
+          done <<< "${review_ids}"
+      - name: Suggest changes
+        if: steps.sync.outputs.change == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          suggestions_file="${RUNNER_TEMP}/suggestions.json"
+          comments=$(jq -c '[.[] | {
+            path: .path,
+            line: .line,
+            side: "RIGHT",
+            body: ("\u0060\u0060\u0060suggestion\n"
+              + .variable + "=\"" + .version + "\"\n"
+              + "\u0060\u0060\u0060")
+          }]' "${suggestions_file}")
+          review_body=$(printf "%s\n\n%s" \
+            "Sync pinned versions from the Nix inputs to the Docker install scripts." \
+            "${SYNC_REVIEW_MARKER}")
+
+          jq -n \
+            --arg commit_id "${HEAD_SHA}" \
+            --arg body "${review_body}" \
+            --argjson comments "${comments}" \
+            "{
+              commit_id: \$commit_id,
+              event: \"REQUEST_CHANGES\",
+              body: \$body,
+              comments: \$comments
+            }" > "${RUNNER_TEMP}/inline-review.json"
+
+          if gh api --method POST \
+            "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
+            --input "${RUNNER_TEMP}/inline-review.json" \
+            > "${RUNNER_TEMP}/inline-response.json" \
+            2> "${RUNNER_TEMP}/inline-error.txt"; then
+            echo "Created $(jq length "${suggestions_file}") inline suggestion(s) in one review."
+            exit 0
+          fi
+
+          echo "::warning::GitHub rejected inline suggestions; attaching all patches to the review body instead."
+          sed -n '1,5p' "${RUNNER_TEMP}/inline-error.txt"
+
+          commands=$(
+            while IFS=$'\t' read -r path variable version; do
+              printf "sed -i 's/^%s=.*/%s=\"%s\"/' '%s'\n" \
+                "${variable}" "${variable}" "${version}" "${path}"
+            done < <(jq -r '.[] | [.path, .variable, .version] | @tsv' "${suggestions_file}")
+          )
+          fence='```'
+          patch=$(<"${RUNNER_TEMP}/all.patch")
+          body=$(printf "%s\n\n%s\n%sdiff\n%s\n%s\n\nOr, run the following command:\n\n%sbash\n%s\n%s\n\n%s" \
+            "Sync pinned versions from the Nix inputs to the Docker install scripts." \
+            "GitHub could not attach inline suggestions; apply the patches below." \
+            "${fence}" "${patch}" "${fence}" "${fence}" "${commands}" "${fence}" \
+            "${SYNC_REVIEW_MARKER}")
+
+          jq -n \
+            --arg commit_id "${HEAD_SHA}" \
+            --arg body "${body}" \
+            "{
+              commit_id: \$commit_id,
+              event: \"REQUEST_CHANGES\",
+              body: \$body
+            }" > "${RUNNER_TEMP}/fallback-review.json"
+
+          gh api --method POST \
+            "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
+            --input "${RUNNER_TEMP}/fallback-review.json"
