@@ -1,7 +1,8 @@
 # We use dependabot to update the nix flake.lock regularly, but they can't update commit hash in a bash script automatically, so
 # this workflow is used to sync pinned gsim version from nix flake.lock to docker install-scripts/gsim.sh
-# Also triggered with modifications to install-scripts/gsim.sh, so that
-# we can check if the workflow works properly and prevent accidental changes to the pinned gsim version in the script.
+# When the relevant line is part of the PR diff, it creates an inline suggestion.
+# Otherwise, it includes the patch in the review body so it still works for
+# files that are not modified by the pull request.
 name: Sync gsim version
 
 on:
@@ -13,25 +14,41 @@ on:
       - 'flake.lock'
 
 concurrency:
-  group: sync-gsim-${{ github.ref }}
+  group: sync-gsim-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  pull-requests: write # to create change-request comments on PRs
+  pull-requests: write # to create reviews on PRs
 
 jobs:
   sync-gsim:
     name: Sync gsim version
     runs-on: ubuntu-latest
+    env:
+      GSIM_REVIEW_MARKER: '<!-- gsim-sync-change-request -->'
     steps:
       - uses: actions/checkout@v7
       - name: Sync gsim version
         id: sync-gsim
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+
           # Extract the pinned gsim version from flake.lock
           GSIM_HASH=$(jq -r '.nodes.gsim.locked.rev' flake.lock)
           GSIM_TIMESTAMP=$(jq -r '.nodes.gsim.locked.lastModified' flake.lock)
+
+          if [[ ! "${GSIM_HASH}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid gsim revision in flake.lock: ${GSIM_HASH}"
+            exit 1
+          fi
+          if [[ ! "${GSIM_TIMESTAMP}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid gsim timestamp in flake.lock: ${GSIM_TIMESTAMP}"
+            exit 1
+          fi
+
           GSIM_DATE=$(date -d "@${GSIM_TIMESTAMP}" +%Y-%m-%d)
 
           GSIM_VERSION="master-${GSIM_DATE}-${GSIM_HASH:0:7}"
@@ -39,24 +56,128 @@ jobs:
           echo "Pinned gsim version in flake.lock: ${GSIM_VERSION} (hash: ${GSIM_HASH}, timestamp: ${GSIM_TIMESTAMP})"
 
           # Ensure tag exists in the GitHub repository
-          if ! curl -s --retry 3 --fail "https://api.github.com/repos/OpenXiangShan/gsim/releases/tags/${GSIM_VERSION}" >/dev/null; then
+          if ! gh api "repos/OpenXiangShan/gsim/releases/tags/${GSIM_VERSION}" >/dev/null; then
             echo "Error: Tag ${GSIM_VERSION} does not exist in the GitHub repository."
             exit 1
           fi
 
-          # Update the install-scripts/gsim.sh with the new version
+          GSIM_VERSION_LINES=$(grep -c '^GSIM_VERSION=' install-scripts/gsim.sh || true)
+          if [[ "${GSIM_VERSION_LINES}" -ne 1 ]]; then
+            echo "::error::Expected exactly one GSIM_VERSION assignment in install-scripts/gsim.sh."
+            exit 1
+          fi
+
+          # Update install-scripts/gsim.sh with the new version
           sed -i "s/^GSIM_VERSION=.*/GSIM_VERSION=\"${GSIM_VERSION}\"/" install-scripts/gsim.sh
 
-          # Suggest PR changes if there are any changes
-          if git diff --quiet; then
+          if git diff --quiet -- install-scripts/gsim.sh; then
             echo "No changes."
-            echo "change=false" >> $GITHUB_OUTPUT
-          else
-            echo "change=true" >> $GITHUB_OUTPUT
+            echo "change=false" >> "${GITHUB_OUTPUT}"
+            exit 0
           fi
+
+          GSIM_LINE=$(grep -n '^GSIM_VERSION=' install-scripts/gsim.sh | cut -d: -f1)
+          git --no-pager diff --no-color --unified=0 -- install-scripts/gsim.sh \
+            > "${RUNNER_TEMP}/gsim.patch"
+
+          {
+            echo "change=true"
+            echo "gsim_version=${GSIM_VERSION}"
+            echo "gsim_line=${GSIM_LINE}"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Dismiss previous change request
+        if: steps.sync-gsim.outputs.change == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          review_ids=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
+            --jq '.[]
+              | select(
+                  .state == "CHANGES_REQUESTED"
+                  and .user.login == "github-actions[bot]"
+                  and ((.body // "") | contains(env.GSIM_REVIEW_MARKER))
+                )
+              | .id')
+
+          if [[ -z "${review_ids}" ]]; then
+            echo "No previous gsim change request to dismiss."
+            exit 0
+          fi
+
+          while IFS= read -r review_id; do
+            gh api --method PUT \
+              "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews/${review_id}/dismissals" \
+              -f message="The pinned gsim version now matches flake.lock." >/dev/null
+            echo "Dismissed gsim change request review ${review_id}."
+          done <<< "${review_ids}"
       - name: Suggest changes
         if: steps.sync-gsim.outputs.change == 'true'
-        uses: parkerbxyz/suggest-changes@v3
-        with:
-          comment: "Sync pinned gsim version from flake.lock to install-scripts/gsim.sh"
-          event: "REQUEST_CHANGES"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GSIM_VERSION: ${{ steps.sync-gsim.outputs.gsim_version }}
+          GSIM_LINE: ${{ steps.sync-gsim.outputs.gsim_line }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          fence='```'
+          suggestion=$(printf "%ssuggestion\nGSIM_VERSION=\"%s\"\n%s" \
+            "${fence}" "${GSIM_VERSION}" "${fence}")
+          review_body=$(printf "%s\n\n%s" \
+            "Sync pinned gsim version from flake.lock to install-scripts/gsim.sh" \
+            "${GSIM_REVIEW_MARKER}")
+          jq -n \
+            --arg commit_id "${HEAD_SHA}" \
+            --arg path "install-scripts/gsim.sh" \
+            --argjson line "${GSIM_LINE}" \
+            --arg suggestion "${suggestion}" \
+            --arg review_body "${review_body}" \
+            "{
+              commit_id: \$commit_id,
+              event: \"REQUEST_CHANGES\",
+              body: \$review_body,
+              comments: [{
+                path: \$path,
+                line: \$line,
+                side: \"RIGHT\",
+                body: \$suggestion
+              }]
+            }" > "${RUNNER_TEMP}/inline-review.json"
+
+          if gh api --method POST \
+            "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
+            --input "${RUNNER_TEMP}/inline-review.json" \
+            > "${RUNNER_TEMP}/inline-response.json" \
+            2> "${RUNNER_TEMP}/inline-error.txt"; then
+            echo "Created an inline suggestion on line ${GSIM_LINE}."
+            exit 0
+          fi
+
+          echo "::warning::GitHub rejected the inline suggestion; attaching the patch to the review body instead."
+          sed -n '1,5p' "${RUNNER_TEMP}/inline-error.txt"
+
+          patch=$(<"${RUNNER_TEMP}/gsim.patch")
+          command=$(printf "sed -i 's/^GSIM_VERSION=.*/GSIM_VERSION=\"%s\"/' install-scripts/gsim.sh" \
+            "${GSIM_VERSION}")
+          body=$(printf "%s\n\n%s\n%sdiff\n%s\n%s\n\nOr, run the following command:\n\n%sbash\n%s\n%s" \
+            "Sync pinned gsim version from flake.lock to install-scripts/gsim.sh." \
+            "GitHub could not attach an inline suggestion on line ${GSIM_LINE}; apply the patch below." \
+            "${fence}" "${patch}" "${fence}" "${fence}" "${command}" "${fence}")
+          body=$(printf "%s\n\n%s" "${body}" "${GSIM_REVIEW_MARKER}")
+          jq -n \
+            --arg commit_id "${HEAD_SHA}" \
+            --arg body "${body}" \
+            "{
+              commit_id: \$commit_id,
+              event: \"REQUEST_CHANGES\",
+              body: \$body
+            }" > "${RUNNER_TEMP}/fallback-review.json"
+
+          gh api --method POST \
+            "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
+            --input "${RUNNER_TEMP}/fallback-review.json"
