@@ -5,7 +5,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 # Pin gsim version to provide a stable docker image release
-GSIM_VERSION="master-2026-11-12-20a8054"
+GSIM_VERSION="master-2026-11-27-c1bc846"
 WORKDIR="$(mktemp -d)"
 INSTALLDIR="/usr/local/share/gsim"
 
