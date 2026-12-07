@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795785113,
-        "narHash": "sha256-vF51vp0/utbAgNN1CUR5/VJp0if6bI97VV10hbEdsLs=",
+        "lastModified": 1796112863,
+        "narHash": "sha256-RipYZmEZtUCNqoNDf92zsKjM3FRaKHKi40FEhtniocQ=",
         "owner": "OpenXiangShan",
         "repo": "gsim",
-        "rev": "c1bc8468cce1e62b607a8c9ec537ddfe16766ad9",
+        "rev": "1267f2f01c9b322242cf2ba3a160d257346ff7b5",
         "type": "github"
       },
       "original": {
