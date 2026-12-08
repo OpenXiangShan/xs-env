@@ -28,9 +28,13 @@ jobs:
       SYNC_REVIEW_MARKER: '<!-- sync-versions-change-request -->'
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
       - name: Detect version drift
         id: sync
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -44,7 +48,9 @@ jobs:
             local path=$1
             local variable=$2
             local version=$3
-            local assignment_count line next_file
+            local tool=$4
+            local nix_source=$5
+            local assignment_count current_version line next_file
 
             assignment_count=$(grep -c "^${variable}=" "${path}" || true)
             if [[ "${assignment_count}" -ne 1 ]]; then
@@ -52,6 +58,9 @@ jobs:
               exit 1
             fi
 
+            current_version=$(sed -n "s/^${variable}=//p" "${path}")
+            current_version=${current_version#\"}
+            current_version=${current_version%\"}
             sed -i "s/^${variable}=.*/${variable}=\"${version}\"/" "${path}"
             if git diff --quiet -- "${path}"; then
               return 0
@@ -64,13 +73,19 @@ jobs:
             jq --arg path "${path}" \
               --arg variable "${variable}" \
               --arg version "${version}" \
+              --arg tool "${tool}" \
+              --arg current_version "${current_version}" \
+              --arg nix_source "${nix_source}" \
               --argjson line "${line}" \
-              ". + [{
-                path: \$path,
-                variable: \$variable,
-                version: \$version,
-                line: \$line
-              }]" "${suggestions_file}" > "${next_file}"
+              '. + [{
+                path: $path,
+                variable: $variable,
+                version: $version,
+                tool: $tool,
+                current_version: $current_version,
+                nix_source: $nix_source,
+                line: $line
+              }]' "${suggestions_file}" > "${next_file}"
             mv "${next_file}" "${suggestions_file}"
           }
 
@@ -92,14 +107,16 @@ jobs:
             echo "::error::Tag ${GSIM_VERSION} does not exist in OpenXiangShan/gsim."
             exit 1
           fi
-          sync_version "install-scripts/gsim.sh" GSIM_VERSION "${GSIM_VERSION}"
+          sync_version install-scripts/gsim.sh GSIM_VERSION "${GSIM_VERSION}" GSIM flake.lock
 
-          # verilator is pinned by the version override in flake.nix.
-          VERILATOR_VERSION=$(
+          read_verilator_version() {
             sed -n '/^[[:space:]]*((verilator\.override/,/version = / {
               s/.*version = "\([^"]*\)".*/\1/p
-            }' flake.nix | head -n1
-          )
+            }' "$@" | head -n1
+          }
+
+          # verilator is pinned by the version override in flake.nix.
+          VERILATOR_VERSION=$(read_verilator_version flake.nix)
           IFS=. read -r VERILATOR_MAJOR VERILATOR_MINOR VERILATOR_EXTRA \
             <<< "${VERILATOR_VERSION}"
           if [[ -n "${VERILATOR_EXTRA:-}" \
@@ -112,47 +129,100 @@ jobs:
             echo "::error::Tag v${VERILATOR_VERSION} does not exist in verilator/verilator."
             exit 1
           fi
-          sync_version "install-scripts/verilator.sh" VERILATOR_VERSION "v${VERILATOR_VERSION}"
+          sync_version install-scripts/verilator.sh VERILATOR_VERSION "v${VERILATOR_VERSION}" Verilator flake.nix
 
           if [[ "$(jq length "${suggestions_file}")" -eq 0 ]]; then
+            merge_base=$(git merge-base "${BASE_SHA}" HEAD)
+            base_gsim_hash=$(git show "${merge_base}:flake.lock" | jq -r '.nodes.gsim.locked.rev')
+            base_verilator_version=$(git show "${merge_base}:flake.nix" | read_verilator_version)
+            base_gsim_pin=$(git show "${merge_base}:install-scripts/gsim.sh" | sed -n '/^GSIM_VERSION=/p')
+            base_verilator_pin=$(git show "${merge_base}:install-scripts/verilator.sh" | sed -n '/^VERILATOR_VERSION=/p')
+
+            changed_tools=()
+            if [[ "${base_gsim_hash}" != "${GSIM_HASH}" || "${base_gsim_pin}" != "GSIM_VERSION=\"${GSIM_VERSION}\"" ]]; then
+              changed_tools+=(GSIM)
+            fi
+            if [[ "${base_verilator_version}" != "${VERILATOR_VERSION}" || "${base_verilator_pin}" != "VERILATOR_VERSION=\"v${VERILATOR_VERSION}\"" ]]; then
+              changed_tools+=(Verilator)
+            fi
+
+            approval_body=''
+            case "${#changed_tools[@]}" in
+              1) approval_body="${changed_tools[0]} sync-version check pass" ;;
+              2) approval_body="Both GSIM, Verilator sync-version check pass" ;;
+            esac
             echo "All pinned versions match their Nix inputs."
             echo "change=false" >> "${GITHUB_OUTPUT}"
+            echo "approval_body=${approval_body}" >> "${GITHUB_OUTPUT}"
           else
             echo "change=true" >> "${GITHUB_OUTPUT}"
           fi
-      - name: Dismiss previous change request
+      - name: Dismiss previous change requests and approve
         if: steps.sync.outputs.change == 'false'
         env:
+          APPROVAL_BODY: ${{ steps.sync.outputs.approval_body }}
           GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
 
-          review_ids=$(gh api --paginate \
-            "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
-            --jq '.[]
-              | select(
-                  .state == "CHANGES_REQUESTED"
-                  and .user.login == "github-actions[bot]"
-                  and ((.body // "") | contains(env.SYNC_REVIEW_MARKER))
-                )
-              | .id')
-
-          if [[ -z "${review_ids}" ]]; then
-            echo "No previous version change request to dismiss."
+          pr_endpoint="repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"
+          current_head=$(gh api "${pr_endpoint}" --jq '.head.sha')
+          if [[ "${current_head}" != "${HEAD_SHA}" ]]; then
+            echo "The PR head changed since this version check started."
             exit 0
           fi
 
-          while IFS= read -r review_id; do
+          reviews_endpoint="${pr_endpoint}/reviews"
+          reviews=$(gh api --paginate --slurp "${reviews_endpoint}" | jq -c '[.[][]
+            | select(.user.login == "github-actions[bot]")
+            | select(
+                ((.state == "APPROVED" or .state == "DISMISSED")
+                  and ((.body // "") | . == "GSIM/Verilator version check pass"
+                    or test("^(GSIM|Verilator|Both GSIM, Verilator) sync-version check pass$")))
+                or ((.state == "CHANGES_REQUESTED" or .state == "DISMISSED")
+                  and ((.body // "") | contains(env.SYNC_REVIEW_MARKER)))
+              )]')
+          review_ids=$(jq -r '.[] | select(.state == "CHANGES_REQUESTED") | .id' <<< "${reviews}")
+          while IFS= read -r review_id && [[ -n "${review_id}" ]]; do
             gh api --method PUT \
-              "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews/${review_id}/dismissals" \
+              "${reviews_endpoint}/${review_id}/dismissals" \
               -f message="All pinned versions now match their Nix inputs." >/dev/null
             echo "Dismissed version change request review ${review_id}."
           done <<< "${review_ids}"
+
+          if [[ -z "${APPROVAL_BODY}" ]]; then
+            echo "Both tool versions match the PR base."
+            exit 0
+          fi
+
+          # Reviews are listed in chronological order, including dismissed requests.
+          approved_sha=$(jq -r 'last | select(.state == "APPROVED") | .commit_id // empty' <<< "${reviews}")
+          if [[ -n "${approved_sha}" ]]; then
+            if ! git cat-file -e "${approved_sha}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "${approved_sha}"
+            fi
+            version_paths=(install-scripts/gsim.sh install-scripts/verilator.sh)
+            pin_pattern='^(GSIM_VERSION|VERILATOR_VERSION)='
+            approved_pins=$(git grep -h -E "${pin_pattern}" "${approved_sha}" -- "${version_paths[@]}")
+            current_pins=$(git grep -h -E "${pin_pattern}" HEAD -- "${version_paths[@]}")
+            if [[ "${approved_pins}" == "${current_pins}" ]]; then
+              echo "The current versions already passed review."
+              exit 0
+            fi
+          fi
+
+          gh api --method POST "${reviews_endpoint}" \
+            -f commit_id="${HEAD_SHA}" \
+            -f event=APPROVE \
+            -f body="${APPROVAL_BODY}" >/dev/null
+          echo "Approved the synced versions."
       - name: Suggest changes
         if: steps.sync.outputs.change == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
@@ -167,9 +237,12 @@ jobs:
               + .variable + "=\"" + .version + "\"\n"
               + "\u0060\u0060\u0060")
           }]' "${suggestions_file}")
-          review_body=$(printf "%s\n\n%s" \
-            "Sync pinned versions from the Nix inputs to the Docker install scripts." \
-            "${SYNC_REVIEW_MARKER}")
+          versions=$(jq -r '.[] |
+            "- \(.tool) (`install-scripts` = `\(.current_version)`, Nix `\(.nix_source)` = `\(.version)`)"
+          ' "${suggestions_file}")
+          summary=$(printf '%s\n\n%s' \
+            'Please sync the pinned versions in `install-scripts/` with the Nix flake.' "${versions}")
+          review_body=$(printf '%s\n\n%s' "${summary}" "${SYNC_REVIEW_MARKER}")
 
           jq -n \
             --arg commit_id "${HEAD_SHA}" \
@@ -195,18 +268,19 @@ jobs:
           sed -n '1,5p' "${RUNNER_TEMP}/inline-error.txt"
 
           commands=$(
-            while IFS=$'\t' read -r path variable version; do
-              printf "sed -i 's/^%s=.*/%s=\"%s\"/' '%s'\n" \
+            printf 'git fetch origin &&\ngit checkout %q &&\n' "${HEAD_BRANCH}"
+            while IFS=$'\t' read -r path variable version tool; do
+              printf "sed -i 's/^%s=.*/%s=\"%s\"/' '%s' &&\n" \
                 "${variable}" "${variable}" "${version}" "${path}"
-            done < <(jq -r '.[] | [.path, .variable, .version] | @tsv' "${suggestions_file}")
+              printf 'git commit -m "feat: sync %s version" -- %q &&\n' "${tool,,}" "${path}"
+            done < <(jq -r '.[] | [.path, .variable, .version, .tool] | @tsv' "${suggestions_file}")
+            printf 'git push\n'
           )
-          fence='```'
           patch=$(<"${RUNNER_TEMP}/all.patch")
-          body=$(printf "%s\n\n%s\n%sdiff\n%s\n%s\n\nOr, run the following command:\n\n%sbash\n%s\n%s\n\n%s" \
-            "Sync pinned versions from the Nix inputs to the Docker install scripts." \
-            "GitHub could not attach inline suggestions; apply the patches below." \
-            "${fence}" "${patch}" "${fence}" "${fence}" "${commands}" "${fence}" \
-            "${SYNC_REVIEW_MARKER}")
+          body=$(printf '%s\n\n%s\n\n```diff\n%s\n```\n\nOr run these commands.\n\n```bash\n%s\n```\n\n%s' \
+            "${summary}" \
+            'Failed to inline suggest since GitHub requires files to appear in the PR diff, so please apply this patch manually.' \
+            "${patch}" "${commands}" "${SYNC_REVIEW_MARKER}")
 
           jq -n \
             --arg commit_id "${HEAD_SHA}" \
