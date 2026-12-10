@@ -4,6 +4,8 @@
 
 set -euo pipefail
 
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/utils.sh"
+
 export DEBIAN_FRONTEND=noninteractive
 
 VERILATOR_VERSION="v5.054"
@@ -35,8 +37,8 @@ if ! command -v clang >/dev/null 2>&1; then
 fi
 
 echo "Cloning verilator ${VERILATOR_VERSION}..."
-git clone https://github.com/verilator/verilator ${WORKDIR}
-cd ${WORKDIR}
+clone_tool verilator/verilator "${WORKDIR}"
+cd "${WORKDIR}"
 git checkout "${VERILATOR_VERSION}"
 
 echo "Compiling verilator ${VERILATOR_VERSION}..."

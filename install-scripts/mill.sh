@@ -16,6 +16,11 @@ echo "Installing mill wrapper..."
 curl -fL --retry 3 https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/1.0.4/mill-dist-1.0.4-mill.sh -o mill
 chmod +x mill
 
+if [ "${LOCAL_INSTALL:-false}" = true ]; then
+    install -m 0755 mill /usr/local/bin/mill
+    exit 0
+fi
+
 echo "Pre-downloading mill..."
 XIANGSHAN_BRANCH=${XIANGSHAN_BRANCH:-kunminghu-v3}
 BUNDLED_MILL_VERSION="$(curl -fL --retry 3 "https://raw.githubusercontent.com/OpenXiangShan/XiangShan/${XIANGSHAN_BRANCH}/.mill-version")"

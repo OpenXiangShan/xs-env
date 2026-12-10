@@ -11,25 +11,46 @@ export DEBIAN_FRONTEND=noninteractive
 
 # Default values, can be overridden by command line options below
 TARGET=default
+GIT_MIRROR=""
+SETUP_PROFILE=false
+SETUP_ALTERNATIVE=false
+LOCAL_INSTALL=false
 
 print_usage() {
     cat <<EOF
 Usage: $0 [OPTIONS]
-  --target TARGET        install only TARGET (all, base, optional, llvm, jdk, mill, verilator)
-  -h, --help             show this help message
+  --target TARGET         install only TARGET (default, all, base, optional, llvm, jdk, mill, verilator, gsim)
+  --git-mirror BASE       clone GitHub repos from a URL prefix or local directory
+                          URLs use BASE/OWNER/REPO; local dirs also support BASE/REPO[.git]
+  --setup-alternative     select installed LLVM/JDK commands in /usr/bin using update-alternatives
+  --setup-profile         configure LLVM PATH and JAVA_HOME in /etc/profile.d (login shells)
+  --local                 install the Mill wrapper without pre-downloading or patching it
+  -h, --help              show this help message
 EOF
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --target)
-            if [ $# -lt 2 ]; then
-                echo "Missing value for --target" >&2
+        --target|--git-mirror)
+            if [ $# -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then
+                echo "Missing value for $1" >&2
                 print_usage
                 exit 1
             fi
-            TARGET="$2"
+            case "$1" in
+                --target) TARGET="$2" ;;
+                --git-mirror) GIT_MIRROR="$2" ;;
+            esac
             shift
+            ;;
+        --setup-profile)
+            SETUP_PROFILE=true
+            ;;
+        --setup-alternative)
+            SETUP_ALTERNATIVE=true
+            ;;
+        --local)
+            LOCAL_INSTALL=true
             ;;
         -h|--help)
             print_usage;
@@ -42,28 +63,34 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# Resolve local mirrors before installers change the working directory.
+if [ -n "$GIT_MIRROR" ]; then
+    if [ -d "$GIT_MIRROR" ]; then
+        GIT_MIRROR="$(realpath "$GIT_MIRROR")"
+    elif [[ "$GIT_MIRROR" != *://* && "$GIT_MIRROR" != *:* ]]; then
+        echo "Git mirror directory does not exist: $GIT_MIRROR" >&2
+        exit 1
+    fi
+fi
+
 run_target() {
     case "$1" in
-        base)
-            source "${SCRIPT_DIR}/install-scripts/base.sh"
-            ;;
-        llvm)
-            source "${SCRIPT_DIR}/install-scripts/llvm.sh"
-            ;;
-        jdk)
-            source "${SCRIPT_DIR}/install-scripts/jdk.sh"
-            ;;
-        mill)
-            source "${SCRIPT_DIR}/install-scripts/mill.sh"
-            ;;
-        verilator)
-            source "${SCRIPT_DIR}/install-scripts/verilator.sh"
-            ;;
-        gsim)
-            source "${SCRIPT_DIR}/install-scripts/gsim.sh"
-            ;;
-        optional)
-            source "${SCRIPT_DIR}/install-scripts/optional.sh"
+        base|llvm|jdk|mill|verilator|gsim|optional)
+            GIT_MIRROR="$GIT_MIRROR" \
+                SETUP_PROFILE="$SETUP_PROFILE" \
+                SETUP_ALTERNATIVE="$SETUP_ALTERNATIVE" \
+                LOCAL_INSTALL="$LOCAL_INSTALL" \
+                bash "${SCRIPT_DIR}/install-scripts/$1.sh"
+            # Keep only the tool environment needed by subsequent installers.
+            case "$1" in
+                llvm)
+                    export PATH="/usr/local/llvm/bin:${PATH}"
+                    ;;
+                jdk)
+                    export JAVA_HOME="/opt/graalvm-jdk-21"
+                    export PATH="${JAVA_HOME}/bin:${PATH}"
+                    ;;
+            esac
             ;;
         all)
             run_target default

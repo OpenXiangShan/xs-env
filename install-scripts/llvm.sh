@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/utils.sh"
+
 # GSIM requires clang 19+, and difftest PGO uses LLVM BOLT.
 # The clang/bolt packages in Ubuntu apt repos might be too old (i.e. Ubuntu 24.04 ships with clang 18),
 # so we install a fixed LLVM version from apt.llvm.org instead.
@@ -60,8 +62,10 @@ apt-get install -y --no-install-recommends --allow-downgrades \
 
 ln -sfnT "/usr/lib/llvm-${LLVM_VERSION}" /usr/local/llvm
 
-echo "Hint: By default, LLVM tools are available with the -${LLVM_VERSION} suffix, such as clang-${LLVM_VERSION} and llvm-profdata-${LLVM_VERSION}."
-echo "Hint: To use LLVM tools without the -${LLVM_VERSION} suffix, add the following line to your ~/.bashrc or ~/.zshrc:"
-echo 'export PATH="/usr/local/llvm/bin:${PATH}"'
-
-export PATH="/usr/local/llvm/bin:${PATH}"
+if [ "${SETUP_ALTERNATIVE:-false}" != true ] && [ "${SETUP_PROFILE:-false}" != true ]; then
+    echo "Hint: By default, LLVM tools are available with the -${LLVM_VERSION} suffix, such as clang-${LLVM_VERSION} and llvm-profdata-${LLVM_VERSION}."
+    echo "Hint: To use LLVM tools without the -${LLVM_VERSION} suffix, add the following line to your ~/.bashrc or ~/.zshrc:"
+    echo 'export PATH="/usr/local/llvm/bin:${PATH}"'
+else
+    setup_tool_environment llvm /usr/local/llvm/bin "$((LLVM_VERSION * 100))"
+fi
