@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/utils.sh"
+
 export DEBIAN_FRONTEND=noninteractive
 
 # Pin gsim version to provide a stable docker image release
@@ -21,8 +23,8 @@ apt-get install -y \
     zlib1g-dev
 
 echo "Cloning gsim ${GSIM_VERSION}..."
-git clone https://github.com/OpenXiangShan/gsim ${WORKDIR}
-cd ${WORKDIR}
+clone_tool OpenXiangShan/gsim "${WORKDIR}"
+cd "${WORKDIR}"
 git checkout ${GSIM_VERSION}
 
 echo "Compiling gsim ${GSIM_VERSION}..."

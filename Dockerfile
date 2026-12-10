@@ -8,6 +8,7 @@ RUN echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80-retries
 
 WORKDIR /tmp
 COPY setup-tools.sh /tmp/setup-tools.sh
+COPY install-scripts/utils.sh /tmp/install-scripts/utils.sh
 
 # do not use bash /tmp/setup-tools.sh --target all,
 # to split the whole installation into multiple layers,
