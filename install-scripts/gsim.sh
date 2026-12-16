@@ -5,7 +5,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 # Pin gsim version to provide a stable docker image release
-GSIM_VERSION="master-2026-12-01-1267f2f"
+GSIM_VERSION="master-2026-12-14-4ffac76"
 WORKDIR="$(mktemp -d)"
 INSTALLDIR="/usr/local/share/gsim"
 
@@ -26,12 +26,11 @@ cd ${WORKDIR}
 git checkout ${GSIM_VERSION}
 
 echo "Compiling gsim ${GSIM_VERSION}..."
-make GSIM_INCLUDE_PATH=${INSTALLDIR}/include build-gsim -j$(nproc)
+make build-gsim -j$(nproc)
 
 echo "Installing gsim ${GSIM_VERSION}..."
-rm -rf /usr/local/share/gsim /usr/local/bin/gsim
-mkdir -p /usr/local/share/gsim/bin /usr/local/share/gsim/include /usr/local/bin
-cp -f build/gsim/gsim /usr/local/share/gsim/bin/gsim
-cp -f include/gsimFst.h /usr/local/share/gsim/include/gsimFst.h
-ln -s /usr/local/share/gsim/bin/gsim /usr/local/bin/gsim
+rm -rf "${INSTALLDIR}"
+install -d -m 0755 "${INSTALLDIR}/bin" /usr/local/bin
+install -m 0755 build/gsim/gsim "${INSTALLDIR}/bin/gsim"
+ln -sf "${INSTALLDIR}/bin/gsim" /usr/local/bin/gsim
 gsim --version
