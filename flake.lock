@@ -1,5 +1,25 @@
 {
   "nodes": {
+    "grhsim": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798008819,
+        "narHash": "sha256-9PGI062esoZfqoxR+laI0WZN9FUh3oH48iO6Lrm+Z4o=",
+        "owner": "Wolf-Tungsten",
+        "repo": "grhsim",
+        "rev": "f355ea85cd3e49a0f38f7086041cc3b0c6180a4c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Wolf-Tungsten",
+        "repo": "grhsim",
+        "type": "github"
+      }
+    },
     "gsim": {
       "inputs": {
         "nixpkgs": [
@@ -38,6 +58,7 @@
     },
     "root": {
       "inputs": {
+        "grhsim": "grhsim",
         "gsim": "gsim",
         "nixpkgs": "nixpkgs"
       }

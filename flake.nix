@@ -7,9 +7,13 @@
       url = "github:OpenXiangShan/gsim";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    grhsim = {
+      url = "github:Wolf-Tungsten/grhsim";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { nixpkgs, gsim, ... }: let
+  outputs = { nixpkgs, gsim, grhsim, ... }: let
     system = "x86_64-linux";
     pkgs = import nixpkgs { inherit system; };
   in {
@@ -75,6 +79,7 @@
           doCheck = false;
         }))
         gsim.packages.${system}.default
+        grhsim.packages.${system}.default
 
         # === debug ===
         gtkwave
@@ -99,6 +104,7 @@
         echo "Version info:"
         echo "- $(verilator --version | head -n 1)"
         echo "- $(gsim --version | head -n 1)"
+        echo "- $(grhsim --version | head -n 1)"
         echo "- $(mill --version | head -n 1)"
         echo "- $(gcc --version | head -n 1)"
         echo "- $(riscv64-unknown-linux-gnu-gcc --version | head -n 1)"
