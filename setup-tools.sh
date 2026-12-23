@@ -15,7 +15,7 @@ TARGET=default
 print_usage() {
     cat <<EOF
 Usage: $0 [OPTIONS]
-  --target TARGET        install only TARGET (all, base, optional, llvm, jdk, mill, verilator)
+  --target TARGET        install only TARGET (default, all, base, optional, llvm, jdk, mill, verilator, gsim, grhsim)
   -h, --help             show this help message
 EOF
 }
@@ -62,6 +62,14 @@ run_target() {
         gsim)
             source "${SCRIPT_DIR}/install-scripts/gsim.sh"
             ;;
+        grhsim)
+            # GRHSIM v0.3.0 requires Python 3.10 or newer.
+            if python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+                source "${SCRIPT_DIR}/install-scripts/grhsim.sh"
+            else
+                echo "Skipping GRHSIM: Python 3.10 or newer is required."
+            fi
+            ;;
         optional)
             source "${SCRIPT_DIR}/install-scripts/optional.sh"
             ;;
@@ -77,6 +85,7 @@ run_target() {
             run_target mill
             run_target verilator
             run_target gsim
+            run_target grhsim
             ;;
         *)
             echo "Unknown target: $1" >&2

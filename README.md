@@ -34,6 +34,10 @@ Use `--help` to see more options of the script:
 ./setup-tools.sh --help
 ```
 
+Ubuntu 22.04 及更新版本默认包含 GRHSIM；Ubuntu 20.04 因 Python 3.10 不可用而不包含 GRHSIM。
+
+The default setup includes GRHSIM on Ubuntu 22.04 and newer. Ubuntu 20.04 skips GRHSIM because Python 3.10 is unavailable.
+
 由于香山 `master` 分支更新频繁，此仓库中的 submodule 默认追踪香山主线分支上的一个稳定提交，**并不是香山及其他工具的最新版本**。要更新各子仓库到最新版本，可以运行:
 
 Due to the frequent updates of the Xiangshan `master` branch, the submodule in this repo tracks a stable commit on the Xiangshan master branch by default, **not the latest version of Xiangshan and the other tools**. To update each submodule to the latest version, run:
