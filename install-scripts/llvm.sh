@@ -12,13 +12,7 @@ if [ -z "${UBUNTU_CODENAME}" ] || [ -z "${UBUNTU_VERSION}" ]; then
     exit 1
 fi
 
-if [ "${UBUNTU_VERSION}" -ge 2604 ]; then
-    # 26.04 does not have clang-19 in apt.llvm.org yet, use -21 to align with Ubuntu 26.04 LTS.
-    LLVM_VERSION=21
-else
-    # Ship unified clang-19 on older Ubuntu releases.
-    LLVM_VERSION=19
-fi
+LLVM_VERSION=22
 
 echo "Installing LLVM ${LLVM_VERSION} toolchain..."
 LLVM_SUITE="llvm-toolchain-${UBUNTU_CODENAME}-${LLVM_VERSION}"
