@@ -8,9 +8,9 @@ on:
       - master
     paths:
       - '.github/workflows/sync-version.yml'
-      - 'install-scripts/gsim.sh'
-      - 'install-scripts/grhsim.sh'
-      - 'install-scripts/verilator.sh'
+      - 'scripts/install/gsim.sh'
+      - 'scripts/install/grhsim.sh'
+      - 'scripts/install/verilator.sh'
       - 'flake.lock'
       - 'flake.nix'
 
@@ -109,7 +109,7 @@ jobs:
             echo "::error::Tag ${GSIM_VERSION} does not exist in OpenXiangShan/gsim."
             exit 1
           fi
-          sync_version install-scripts/gsim.sh GSIM_VERSION "${GSIM_VERSION}" GSIM flake.lock
+          sync_version scripts/install/gsim.sh GSIM_VERSION "${GSIM_VERSION}" GSIM flake.lock
 
           # Read grhsim's package version at the flake input revision.
           GRHSIM_HASH=$(jq -r '.nodes.grhsim.locked.rev' flake.lock)
@@ -129,7 +129,7 @@ jobs:
             echo "::error::Tag v${GRHSIM_VERSION} does not exist in Wolf-Tungsten/grhsim."
             exit 1
           fi
-          sync_version install-scripts/grhsim.sh GRHSIM_VERSION "v${GRHSIM_VERSION}" GRHSIM flake.lock
+          sync_version scripts/install/grhsim.sh GRHSIM_VERSION "v${GRHSIM_VERSION}" GRHSIM flake.lock
 
           read_verilator_version() {
             sed -n '/^[[:space:]]*((verilator\.override/,/version = / {
@@ -151,16 +151,24 @@ jobs:
             echo "::error::Tag v${VERILATOR_VERSION} does not exist in verilator/verilator."
             exit 1
           fi
-          sync_version install-scripts/verilator.sh VERILATOR_VERSION "v${VERILATOR_VERSION}" Verilator flake.nix
+          sync_version scripts/install/verilator.sh VERILATOR_VERSION "v${VERILATOR_VERSION}" Verilator flake.nix
 
           if [[ "$(jq length "${suggestions_file}")" -eq 0 ]]; then
             merge_base=$(git merge-base "${BASE_SHA}" HEAD)
             base_gsim_hash=$(git show "${merge_base}:flake.lock" | jq -r '.nodes.gsim.locked.rev')
             base_grhsim_hash=$(git show "${merge_base}:flake.lock" | jq -r '.nodes.grhsim.locked.rev')
             base_verilator_version=$(git show "${merge_base}:flake.nix" | read_verilator_version)
-            base_gsim_pin=$(git show "${merge_base}:install-scripts/gsim.sh" | sed -n '/^GSIM_VERSION=/p')
-            base_grhsim_pin=$(git show "${merge_base}:install-scripts/grhsim.sh" 2>/dev/null | sed -n '/^GRHSIM_VERSION=/p' || true)
-            base_verilator_pin=$(git show "${merge_base}:install-scripts/verilator.sh" | sed -n '/^VERILATOR_VERSION=/p')
+            read_base_installer() {
+              # The PR base may predate the scripts/install directory.
+              local path="scripts/install/$1.sh"
+              if ! git cat-file -e "${merge_base}:${path}" 2>/dev/null; then
+                path="install-scripts/$1.sh"
+              fi
+              git show "${merge_base}:${path}"
+            }
+            base_gsim_pin=$(read_base_installer gsim | sed -n '/^GSIM_VERSION=/p')
+            base_grhsim_pin=$(read_base_installer grhsim 2>/dev/null | sed -n '/^GRHSIM_VERSION=/p' || true)
+            base_verilator_pin=$(read_base_installer verilator | sed -n '/^VERILATOR_VERSION=/p')
 
             changed_tools=()
             if [[ "${base_gsim_hash}" != "${GSIM_HASH}" || "${base_gsim_pin}" != "GSIM_VERSION=\"${GSIM_VERSION}\"" ]]; then
@@ -230,7 +238,8 @@ jobs:
             if ! git cat-file -e "${approved_sha}^{commit}" 2>/dev/null; then
               git fetch --no-tags --depth=1 origin "${approved_sha}"
             fi
-            version_paths=(install-scripts/gsim.sh install-scripts/grhsim.sh install-scripts/verilator.sh)
+            version_paths=(scripts/install/gsim.sh scripts/install/grhsim.sh scripts/install/verilator.sh
+              install-scripts/gsim.sh install-scripts/grhsim.sh install-scripts/verilator.sh)
             pin_pattern='^(GSIM_VERSION|GRHSIM_VERSION|VERILATOR_VERSION)='
             approved_pins=$(git grep -h -E "${pin_pattern}" "${approved_sha}" -- "${version_paths[@]}")
             current_pins=$(git grep -h -E "${pin_pattern}" HEAD -- "${version_paths[@]}")
@@ -265,10 +274,10 @@ jobs:
               + "\u0060\u0060\u0060")
           }]' "${suggestions_file}")
           versions=$(jq -r '.[] |
-            "- \(.tool) (`install-scripts` = `\(.current_version)`, Nix `\(.nix_source)` = `\(.version)`)"
+            "- \(.tool) (`scripts/install` = `\(.current_version)`, Nix `\(.nix_source)` = `\(.version)`)"
           ' "${suggestions_file}")
           summary=$(printf '%s\n\n%s' \
-            'Please sync the pinned versions in `install-scripts/` with the Nix flake.' "${versions}")
+            'Please sync the pinned versions in `scripts/install/` with the Nix flake.' "${versions}")
           review_body=$(printf '%s\n\n%s' "${summary}" "${SYNC_REVIEW_MARKER}")
 
           jq -n \

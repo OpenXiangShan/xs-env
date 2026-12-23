@@ -23,6 +23,12 @@ source setup.sh # prepare tools, test develop env using a small project
 | `--local` | 安装原始 Mill wrapper，首次运行时下载项目所需版本。Install the original Mill wrapper; download the project version on first use. |
 | `--setup-alternative` | 用 `update-alternatives` 将 LLVM/JDK 设为 `/usr/bin` 下的默认命令，覆盖已有选择；同名普通文件会导致报错。Select LLVM/JDK as the default commands in `/usr/bin`, replacing existing alternatives selections; conflicting regular files cause an error. |
 | `--setup-profile` | 为后续登录配置 LLVM/JDK 的 `PATH` 和 `JAVA_HOME`。Set LLVM/JDK `PATH` and `JAVA_HOME` for subsequent logins. |
+| `--cleanup` | 新工具安装成功后清除旧的 apt 工具包，保留新安装的 LLVM 版本。Purge old apt tool packages after installation succeeds, retaining the new LLVM release. |
+| `--cleanup-only` | 只清除 apt 工具包，不安装新工具。Purge apt tool packages without installing replacements. |
+
+清理支持 LLVM/Clang 和 OpenJDK，同时清理旧 alternatives 和失效链接；其他没有清理脚本的目标会跳过。`--cleanup-only --target llvm` 会清除全部 apt 安装的 LLVM/Clang 工具版本，保留共享库。若清理会连带卸载其他应用，脚本会停止。更新和清理不是原子事务，运行中的构建仍可能受影响。
+
+Cleanup supports LLVM/Clang and OpenJDK, including old alternatives and broken links; targets without cleanup scripts are skipped. `--cleanup-only --target llvm` purges every apt-installed LLVM/Clang tool version, retaining shared libraries. Cleanup stops if apt would also remove other applications. Updates and cleanup are not atomic; running builds may be affected.
 
 镜像 URL 按 `BASE/verilator/verilator`、`BASE/OpenXiangShan/gsim` 拼接。本地目录还支持 `BASE/verilator`、`BASE/gsim`，仓库名可带 `.git` 后缀。源仓库须包含指定版本的标签，管理员须有读取权限；未提交的修改不会被安装。安装仍需联网下载 apt 包、JDK、Mill 等，`--local` 不代表离线安装。这些选项不影响 `setup.sh` 获取项目子模块。
 

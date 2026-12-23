@@ -15,6 +15,8 @@ GIT_MIRROR=""
 SETUP_PROFILE=false
 SETUP_ALTERNATIVE=false
 LOCAL_INSTALL=false
+CLEANUP=false
+CLEANUP_ONLY=false
 
 print_usage() {
     cat <<EOF
@@ -25,6 +27,8 @@ Usage: $0 [OPTIONS]
   --setup-alternative     select installed LLVM/JDK commands in /usr/bin using update-alternatives
   --setup-profile         configure LLVM PATH and JAVA_HOME in /etc/profile.d (login shells)
   --local                 install the Mill wrapper without pre-downloading or patching it
+  --cleanup               purge old apt tool packages after a successful installation
+  --cleanup-only          purge apt tool packages without installing anything
   -h, --help              show this help message
 EOF
 }
@@ -52,6 +56,12 @@ while [ $# -gt 0 ]; do
         --local)
             LOCAL_INSTALL=true
             ;;
+        --cleanup)
+            CLEANUP=true
+            ;;
+        --cleanup-only)
+            CLEANUP_ONLY=true
+            ;;
         -h|--help)
             print_usage;
             exit 0 ;;
@@ -63,8 +73,13 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+if [ "$CLEANUP" = true ] && [ "$CLEANUP_ONLY" = true ]; then
+    echo "Use either --cleanup or --cleanup-only." >&2
+    exit 1
+fi
+
 # Resolve local mirrors before installers change the working directory.
-if [ -n "$GIT_MIRROR" ]; then
+if [ "$CLEANUP_ONLY" = false ] && [ -n "$GIT_MIRROR" ]; then
     if [ -d "$GIT_MIRROR" ]; then
         GIT_MIRROR="$(realpath "$GIT_MIRROR")"
     elif [[ "$GIT_MIRROR" != *://* && "$GIT_MIRROR" != *:* ]]; then
@@ -73,9 +88,31 @@ if [ -n "$GIT_MIRROR" ]; then
     fi
 fi
 
+run_script() {
+    GIT_MIRROR="$GIT_MIRROR" \
+        SETUP_PROFILE="$SETUP_PROFILE" \
+        SETUP_ALTERNATIVE="$SETUP_ALTERNATIVE" \
+        LOCAL_INSTALL="$LOCAL_INSTALL" \
+        CLEANUP_KEEP_CURRENT="$CLEANUP" \
+        bash "$1"
+}
+
+run_cleanup() {
+    local script="${SCRIPT_DIR}/scripts/cleanup/$1.sh"
+    if [ -f "$script" ]; then
+        run_script "$script"
+    else
+        echo "No cleanup script for $1."
+    fi
+}
+
 run_target() {
     case "$1" in
         base|llvm|jdk|mill|verilator|gsim|grhsim|optional)
+            if [ "$CLEANUP_ONLY" = true ]; then
+                run_cleanup "$1"
+                return 0
+            fi
             if [ "$1" = grhsim ]; then
                 # GRHSIM v0.3.0 requires Python 3.10 or newer.
                 if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
@@ -83,11 +120,10 @@ run_target() {
                     return 0
                 fi
             fi
-            GIT_MIRROR="$GIT_MIRROR" \
-                SETUP_PROFILE="$SETUP_PROFILE" \
-                SETUP_ALTERNATIVE="$SETUP_ALTERNATIVE" \
-                LOCAL_INSTALL="$LOCAL_INSTALL" \
-                bash "${SCRIPT_DIR}/install-scripts/$1.sh"
+            run_script "${SCRIPT_DIR}/scripts/install/$1.sh"
+            if [ "$CLEANUP" = true ]; then
+                run_cleanup "$1"
+            fi
             # Keep only the tool environment needed by subsequent installers.
             case "$1" in
                 llvm)

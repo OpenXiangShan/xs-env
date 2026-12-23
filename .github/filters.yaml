@@ -4,7 +4,7 @@ check:
   - "env.sh"
   - "env-test.sh"
   - "setup-tools.sh"
-  - "install-scripts/**"
+  - "scripts/**"
 
 nix:
   - ".github/filters.yaml"
@@ -18,12 +18,12 @@ ubuntu:
   - ".github/workflows/docker.yml"
   - "setup-tools.sh"
   - "env-test.sh"
-  - "install-scripts/**"
+  - "scripts/**"
   - "Dockerfile"
 
 centos:
   - ".github/filters.yaml"
   - ".github/workflows/docker.yml"
   - "setup-tools.sh"
-  - "install-scripts/**"
+  - "scripts/**"
   - "centos.Dockerfile"
