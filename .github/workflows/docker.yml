@@ -149,4 +149,4 @@ jobs:
           labels: ${{ steps.metadata.outputs.labels }}
           file: ./centos.Dockerfile
           cache-from: type=gha,scope=centos7
-          cache-to: ${{ github.ref == 'refs/heads/master' && format('type=gha,mode=max,scope=centos7,ignore-error=true') || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/master' && 'type=gha,mode=max,scope=centos7,ignore-error=true' || '' }}

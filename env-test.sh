@@ -16,6 +16,11 @@ echo "$(which clang): $(clang --version | head -n 1)"
 echo "$(which java): $(java --version | head -n 1)"
 echo "$(which verilator): $(verilator --version | head -n 1)"
 echo "$(which gsim): $(gsim --version | head -n 1)"
+# GRHSIM v0.3.0 requires Python 3.10 or newer.
+if python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+    echo "$(which grhsim): $(grhsim --version | head -n 1)"
+    grhsim-coverage --help >/dev/null
+fi
 
 # test NEMU compile
 cd ${NEMU_HOME}
