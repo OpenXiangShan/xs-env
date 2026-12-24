@@ -7,7 +7,7 @@ source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/utils.sh"
 export DEBIAN_FRONTEND=noninteractive
 
 # Pin gsim version to provide a stable docker image release
-GSIM_VERSION="master-2026-12-14-4ffac76"
+GSIM_VERSION="master-2026-12-23-721428c"
 WORKDIR="$(mktemp -d)"
 INSTALLDIR="/usr/local/share/gsim"
 
