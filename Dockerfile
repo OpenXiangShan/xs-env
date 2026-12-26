@@ -46,6 +46,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     bash /tmp/setup-tools.sh --target gsim
 
+COPY install-scripts/grhsim.sh /tmp/install-scripts/grhsim.sh
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    bash /tmp/setup-tools.sh --target grhsim
+
 COPY install-scripts/optional.sh /tmp/install-scripts/optional.sh
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
