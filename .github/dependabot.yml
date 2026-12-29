@@ -21,6 +21,10 @@ updates:
       nix-upstream:
         exclude-patterns:
           - "gsim"
+          - "grhsim"
       nix-gsim:
         patterns:
           - "gsim"
+      nix-grhsim:
+        patterns:
+          - "grhsim"

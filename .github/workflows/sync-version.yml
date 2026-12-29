@@ -7,7 +7,9 @@ on:
     branches:
       - master
     paths:
+      - '.github/workflows/sync-version.yml'
       - 'install-scripts/gsim.sh'
+      - 'install-scripts/grhsim.sh'
       - 'install-scripts/verilator.sh'
       - 'flake.lock'
       - 'flake.nix'
@@ -100,7 +102,7 @@ jobs:
             echo "::error::Invalid gsim timestamp in flake.lock: ${GSIM_TIMESTAMP}"
             exit 1
           fi
-          GSIM_DATE=$(date -d "@${GSIM_TIMESTAMP}" +%Y-%m-%d)
+          GSIM_DATE=$(date -u -d "@${GSIM_TIMESTAMP}" +%Y-%m-%d)
           GSIM_VERSION="master-${GSIM_DATE}-${GSIM_HASH:0:7}"
 
           if ! gh api "repos/OpenXiangShan/gsim/releases/tags/${GSIM_VERSION}" >/dev/null; then
@@ -108,6 +110,26 @@ jobs:
             exit 1
           fi
           sync_version install-scripts/gsim.sh GSIM_VERSION "${GSIM_VERSION}" GSIM flake.lock
+
+          # Read grhsim's package version at the flake input revision.
+          GRHSIM_HASH=$(jq -r '.nodes.grhsim.locked.rev' flake.lock)
+          if [[ ! "${GRHSIM_HASH}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid grhsim revision in flake.lock: ${GRHSIM_HASH}"
+            exit 1
+          fi
+          GRHSIM_PROJECT=$(gh api \
+            -H 'Accept: application/vnd.github.raw+json' \
+            "repos/Wolf-Tungsten/grhsim/contents/python-wheel/pyproject.toml?ref=${GRHSIM_HASH}")
+          GRHSIM_VERSION=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' <<< "${GRHSIM_PROJECT}")
+          if [[ ! "${GRHSIM_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid grhsim version at ${GRHSIM_HASH}: ${GRHSIM_VERSION}"
+            exit 1
+          fi
+          if ! gh api "repos/Wolf-Tungsten/grhsim/git/ref/tags/v${GRHSIM_VERSION}" >/dev/null; then
+            echo "::error::Tag v${GRHSIM_VERSION} does not exist in Wolf-Tungsten/grhsim."
+            exit 1
+          fi
+          sync_version install-scripts/grhsim.sh GRHSIM_VERSION "v${GRHSIM_VERSION}" GRHSIM flake.lock
 
           read_verilator_version() {
             sed -n '/^[[:space:]]*((verilator\.override/,/version = / {
@@ -134,23 +156,28 @@ jobs:
           if [[ "$(jq length "${suggestions_file}")" -eq 0 ]]; then
             merge_base=$(git merge-base "${BASE_SHA}" HEAD)
             base_gsim_hash=$(git show "${merge_base}:flake.lock" | jq -r '.nodes.gsim.locked.rev')
+            base_grhsim_hash=$(git show "${merge_base}:flake.lock" | jq -r '.nodes.grhsim.locked.rev')
             base_verilator_version=$(git show "${merge_base}:flake.nix" | read_verilator_version)
             base_gsim_pin=$(git show "${merge_base}:install-scripts/gsim.sh" | sed -n '/^GSIM_VERSION=/p')
+            base_grhsim_pin=$(git show "${merge_base}:install-scripts/grhsim.sh" 2>/dev/null | sed -n '/^GRHSIM_VERSION=/p' || true)
             base_verilator_pin=$(git show "${merge_base}:install-scripts/verilator.sh" | sed -n '/^VERILATOR_VERSION=/p')
 
             changed_tools=()
             if [[ "${base_gsim_hash}" != "${GSIM_HASH}" || "${base_gsim_pin}" != "GSIM_VERSION=\"${GSIM_VERSION}\"" ]]; then
               changed_tools+=(GSIM)
             fi
+            if [[ "${base_grhsim_hash}" != "${GRHSIM_HASH}" || "${base_grhsim_pin}" != "GRHSIM_VERSION=\"v${GRHSIM_VERSION}\"" ]]; then
+              changed_tools+=(GRHSIM)
+            fi
             if [[ "${base_verilator_version}" != "${VERILATOR_VERSION}" || "${base_verilator_pin}" != "VERILATOR_VERSION=\"v${VERILATOR_VERSION}\"" ]]; then
               changed_tools+=(Verilator)
             fi
 
             approval_body=''
-            case "${#changed_tools[@]}" in
-              1) approval_body="${changed_tools[0]} sync-version check pass" ;;
-              2) approval_body="Both GSIM, Verilator sync-version check pass" ;;
-            esac
+            if [[ "${#changed_tools[@]}" -gt 0 ]]; then
+              printf -v approval_body '%s, ' "${changed_tools[@]}"
+              approval_body="${approval_body%, } sync-version check pass"
+            fi
             echo "All pinned versions match their Nix inputs."
             echo "change=false" >> "${GITHUB_OUTPUT}"
             echo "approval_body=${approval_body}" >> "${GITHUB_OUTPUT}"
@@ -180,7 +207,7 @@ jobs:
             | select(
                 ((.state == "APPROVED" or .state == "DISMISSED")
                   and ((.body // "") | . == "GSIM/Verilator version check pass"
-                    or test("^(GSIM|Verilator|Both GSIM, Verilator) sync-version check pass$")))
+                    or test("^(Both )?(GSIM|GRHSIM|Verilator)(, (GSIM|GRHSIM|Verilator))* sync-version check pass$")))
                 or ((.state == "CHANGES_REQUESTED" or .state == "DISMISSED")
                   and ((.body // "") | contains(env.SYNC_REVIEW_MARKER)))
               )]')
@@ -193,7 +220,7 @@ jobs:
           done <<< "${review_ids}"
 
           if [[ -z "${APPROVAL_BODY}" ]]; then
-            echo "Both tool versions match the PR base."
+            echo "All tool versions match the PR base."
             exit 0
           fi
 
@@ -203,8 +230,8 @@ jobs:
             if ! git cat-file -e "${approved_sha}^{commit}" 2>/dev/null; then
               git fetch --no-tags --depth=1 origin "${approved_sha}"
             fi
-            version_paths=(install-scripts/gsim.sh install-scripts/verilator.sh)
-            pin_pattern='^(GSIM_VERSION|VERILATOR_VERSION)='
+            version_paths=(install-scripts/gsim.sh install-scripts/grhsim.sh install-scripts/verilator.sh)
+            pin_pattern='^(GSIM_VERSION|GRHSIM_VERSION|VERILATOR_VERSION)='
             approved_pins=$(git grep -h -E "${pin_pattern}" "${approved_sha}" -- "${version_paths[@]}")
             current_pins=$(git grep -h -E "${pin_pattern}" HEAD -- "${version_paths[@]}")
             if [[ "${approved_pins}" == "${current_pins}" ]]; then
