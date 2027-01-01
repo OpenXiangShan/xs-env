@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798441520,
-        "narHash": "sha256-yAkdh0Uf5XaC68gXM+lsfI96YSv0Iw4STw4+irNBJuQ=",
+        "lastModified": 1798548213,
+        "narHash": "sha256-IvqJtb3FhYiTuowJnHn4xQnPWBpRr+KgRnCAxlZsJSo=",
         "owner": "Wolf-Tungsten",
         "repo": "grhsim",
-        "rev": "22d9dc3a549d233899258469039ec036d446cb95",
+        "rev": "2b030776114bd000d000a4a019b890db8e2fc21a",
         "type": "github"
       },
       "original": {
